@@ -975,3 +975,135 @@ func TestAutomation_UpdatePrometheusConfig(t *testing.T) {
 		t.Fatalf("Automation.UpdateConfig returned error: %v", err)
 	}
 }
+
+const standbyConfigBlob = `{
+  "crossClusterRelays": [{
+    "deploymentPhase": "LIVE",
+    "initialMode": "STANDBY",
+    "plannedFailoverActor": "B",
+    "preflightMode": "AUTO",
+    "replicaSetId": "rs0",
+    "outboundStorage": {
+      "clusterPrefix": "mycluster-B",
+      "omAccess": null,
+      "awsConfig": {
+        "awsAccessKeyId": "key",
+        "awsBucketName": "bucket",
+        "awsRegion": "us-east-1",
+        "awsSecretAccessKey": "secret",
+        "s3BucketEndPoint": "http://localhost:9000",
+        "s3PathStyleAccess": true
+      }
+    },
+    "inboundStorage": {
+      "clusterPrefix": "mycluster-A",
+      "awsConfig": {
+        "awsBucketName": "bucket",
+        "awsRegion": "us-east-1"
+      }
+    },
+    "shipperInjectorConfig": {
+      "baseUrl": "https://internal-downloads.mongodb.com/monarch-dev",
+      "clusterStore": {"clusterId": "rs0-B", "initialLinkRole": "sink", "shardDriftLimit": 250},
+      "shards": [{"instances": [{"id": 0, "hostname": "host0", "mode": "shipper", "disabled": true}]}]
+    }
+  }],
+  "standbyModifications": [{
+    "replicaSetId": "rs0",
+    "patches": ["Standby", "PlannedActive"],
+    "operations": {
+      "Standby": [{"op": "replace", "path": "/replicaSets/0/members/0/priority", "value": 0}],
+      "PlannedActive": [{"op": "replace", "path": "/crossClusterRelays/0/shipperInjectorConfig/shards/0/instances/0/disabled", "value": false}]
+    }
+  }],
+  "version": 6
+}`
+
+func TestAutomation_GetConfigStandbySections(t *testing.T) {
+	client, mux, teardown := setup()
+	defer teardown()
+
+	mux.HandleFunc(fmt.Sprintf("/api/public/v1.0/groups/%s/automationConfig", projectID), func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodGet)
+		_, _ = fmt.Fprint(w, standbyConfigBlob)
+	})
+
+	config, _, err := client.Automation.GetConfig(ctx, projectID)
+	if err != nil {
+		t.Fatalf("Automation.GetConfig returned error: %v", err)
+	}
+
+	if len(config.CrossClusterRelays) != 1 {
+		t.Fatalf("expected 1 crossClusterRelay, got %d", len(config.CrossClusterRelays))
+	}
+	relay := *config.CrossClusterRelays[0]
+	if relay["deploymentPhase"] != "LIVE" {
+		t.Errorf("deploymentPhase = %v, want LIVE", relay["deploymentPhase"])
+	}
+	outbound, ok := relay["outboundStorage"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("outboundStorage did not decode: %v", relay["outboundStorage"])
+	}
+	if outbound["clusterPrefix"] != "mycluster-B" {
+		t.Errorf("outbound clusterPrefix = %v, want mycluster-B", outbound["clusterPrefix"])
+	}
+	// omAccess must survive as an explicit null, not be dropped.
+	awsConfig, ok := outbound["awsConfig"].(map[string]interface{})
+	if !ok || awsConfig["awsBucketName"] != "bucket" {
+		t.Errorf("outbound awsConfig did not decode: %v", outbound["awsConfig"])
+	}
+	if _, present := outbound["omAccess"]; !present {
+		t.Errorf("omAccess null was dropped from outboundStorage")
+	}
+	if len(config.StandbyModifications) != 1 {
+		t.Fatalf("expected 1 standbyModifications entry, got %d", len(config.StandbyModifications))
+	}
+	if (*config.StandbyModifications[0])["replicaSetId"] != "rs0" {
+		t.Errorf("standbyModifications replicaSetId = %v, want rs0", (*config.StandbyModifications[0])["replicaSetId"])
+	}
+}
+
+func TestAutomation_UpdateConfigStandbySectionsRoundTrip(t *testing.T) {
+	client, mux, teardown := setup()
+	defer teardown()
+
+	var got map[string]interface{}
+	mux.HandleFunc(fmt.Sprintf("/api/public/v1.0/groups/%s/automationConfig", projectID), func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPut)
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		_, _ = fmt.Fprint(w, `{}`)
+	})
+
+	var sent AutomationConfig
+	if err := json.Unmarshal([]byte(standbyConfigBlob), &sent); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+
+	_, err := client.Automation.UpdateConfig(ctx, projectID, &sent)
+	if err != nil {
+		t.Fatalf("Automation.UpdateConfig returned error: %v", err)
+	}
+
+	// Regression test for CLOUDP-490696: without the struct fields, the
+	// marshaled PUT body silently drops both sections and OM's replace-style
+	// update treats them as removed.
+	sections := map[string][]*map[string]interface{}{
+		"crossClusterRelays":   sent.CrossClusterRelays,
+		"standbyModifications": sent.StandbyModifications,
+	}
+	for name, want := range sections {
+		raw, err := json.Marshal(got[name])
+		if err != nil {
+			t.Fatalf("marshal received %s: %v", name, err)
+		}
+		var back []*map[string]interface{}
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatalf("decode received %s: %v", name, err)
+		}
+		if diff := deep.Equal(back, want); diff != nil {
+			t.Errorf("%s not preserved on update: %v", name, diff)
+		}
+	}
+}

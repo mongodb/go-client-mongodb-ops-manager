@@ -75,6 +75,7 @@ type AutomationConfig struct {
 	Balancer                        *map[string]interface{}   `json:"balancer"`
 	ClusterWideConfigurations       *map[string]interface{}   `json:"clusterWideConfigurations,omitempty"`
 	CPSModules                      []*map[string]interface{} `json:"cpsModules"`
+	CrossClusterRelays              []*map[string]interface{} `json:"crossClusterRelays,omitempty"`
 	DBCheckModules                  []*map[string]interface{} `json:"dbCheckModules,omitempty"`
 	IndexConfigs                    []*IndexConfig            `json:"indexConfigs"`
 	Kerberos                        *map[string]interface{}   `json:"kerberos,omitempty"`
@@ -98,6 +99,7 @@ type AutomationConfig struct {
 	ServerlessStateCacheMaintainers []*map[string]interface{} `json:"serverlessStateCacheMaintainers,omitempty"`
 	Sharding                        []*ShardingConfig         `json:"sharding"`
 	SSL                             *SSL                      `json:"ssl,omitempty"` // Deprecated: prefer TLS
+	StandbyModifications            []*map[string]interface{} `json:"standbyModifications,omitempty"`
 	TLS                             *SSL                      `json:"tls,omitempty"`
 	UIBaseURL                       *string                   `json:"uiBaseUrl,omitempty"`
 	Version                         int                       `json:"version,omitempty"`
